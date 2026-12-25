@@ -1,0 +1,355 @@
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+from pathlib import Path
+
+# -----------------------------------
+# PAGE CONFIGURATION
+# -----------------------------------
+
+st.set_page_config(
+    page_title="Store Sales India Dashboard",
+    page_icon="📊",
+    layout="wide"
+)
+
+# -----------------------------------
+# LOAD DATASET
+# -----------------------------------
+
+st.title("📊 Store Sales India Dashboard")
+st.write("Interactive analysis of sales, profit and business performance.")
+
+file_path = Path(__file__).parent / "store_sales_india.csv"
+
+if not file_path.exists():
+    st.error("store_sales_india.csv was not found.")
+    st.info("Place your internship CSV dataset in the same folder as app.py.")
+    st.stop()
+
+try:
+    df = pd.read_csv(file_path)
+except Exception as e:
+    st.error(f"Unable to read CSV file: {e}")
+    st.stop()
+
+# -----------------------------------
+# CLEAN COLUMN NAMES
+# -----------------------------------
+
+df.columns = (
+    df.columns.str.strip()
+    .str.lower()
+    .str.replace(" ", "_")
+)
+
+# Recognize common column names
+aliases = {
+    "date": ["date", "order_date", "sales_date"],
+    "region": ["region", "state", "area"],
+    "category": ["category", "product_category"],
+    "sales": ["sales", "total_sales", "amount", "revenue"],
+    "profit": ["profit", "total_profit"],
+    "order_id": ["order_id", "orderid", "transaction_id"]
+}
+
+for standard_name, possible_names in aliases.items():
+    for name in possible_names:
+        if name in df.columns:
+            df.rename(columns={name: standard_name}, inplace=True)
+            break
+
+required_columns = [
+    "date",
+    "region",
+    "category",
+    "sales",
+    "profit"
+]
+
+missing_columns = [
+    col for col in required_columns
+    if col not in df.columns
+]
+
+if missing_columns:
+    st.error(
+        "The CSV is missing these required columns: "
+        + ", ".join(missing_columns)
+    )
+    st.write("Available columns:", list(df.columns))
+    st.info(
+        "Required columns: Date, Region, Category, Sales and Profit. "
+        "Rename the CSV headers or adjust the column mapping in the code."
+    )
+    st.stop()
+
+# -----------------------------------
+# DATA CLEANING
+# -----------------------------------
+
+df["date"] = pd.to_datetime(
+    df["date"],
+    errors="coerce",
+    dayfirst=True
+)
+
+df["sales"] = pd.to_numeric(
+    df["sales"], errors="coerce"
+)
+
+df["profit"] = pd.to_numeric(
+    df["profit"], errors="coerce"
+)
+
+df["region"] = df["region"].astype("string").str.strip()
+df["category"] = df["category"].astype("string").str.strip()
+
+df = df.dropna(
+    subset=["date", "region", "category", "sales", "profit"]
+)
+
+if df.empty:
+    st.error("No valid data found in the CSV file.")
+    st.stop()
+
+# -----------------------------------
+# SIDEBAR FILTERS
+# -----------------------------------
+
+st.sidebar.header("🔎 Dashboard Filters")
+
+min_date = df["date"].min().date()
+max_date = df["date"].max().date()
+
+date_range = st.sidebar.date_input(
+    "Select Date Range",
+    value=(min_date, max_date),
+    min_value=min_date,
+    max_value=max_date
+)
+
+if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+    start_date, end_date = date_range
+else:
+    start_date = min_date
+    end_date = max_date
+
+regions = sorted(df["region"].dropna().unique().tolist())
+
+selected_regions = st.sidebar.multiselect(
+    "Select Region",
+    options=regions,
+    default=regions
+)
+
+categories = sorted(
+    df["category"].dropna().unique().tolist()
+)
+
+selected_categories = st.sidebar.multiselect(
+    "Select Category",
+    options=categories,
+    default=categories
+)
+
+# -----------------------------------
+# APPLY FILTERS
+# -----------------------------------
+
+filtered_df = df[
+    (df["date"].dt.date >= start_date) &
+    (df["date"].dt.date <= end_date) &
+    (df["region"].isin(selected_regions)) &
+    (df["category"].isin(selected_categories))
+].copy()
+
+if filtered_df.empty:
+    st.warning("No records found for the selected filters.")
+    st.stop()
+
+# -----------------------------------
+# CALCULATE KPIs
+# -----------------------------------
+
+total_sales = filtered_df["sales"].sum()
+total_profit = filtered_df["profit"].sum()
+
+if "order_id" in filtered_df.columns:
+    total_orders = filtered_df["order_id"].nunique()
+else:
+    total_orders = len(filtered_df)
+
+profit_margin = (
+    (total_profit / total_sales) * 100
+    if total_sales != 0 else 0
+)
+
+# -----------------------------------
+# KPI CARDS
+# -----------------------------------
+
+st.subheader("Business Performance Overview")
+
+col1, col2, col3, col4 = st.columns(4)
+
+col1.metric(
+    "Total Sales",
+    f"₹{total_sales:,.2f}"
+)
+
+col2.metric(
+    "Total Profit",
+    f"₹{total_profit:,.2f}"
+)
+
+col3.metric(
+    "Total Orders",
+    f"{total_orders:,}"
+)
+
+col4.metric(
+    "Profit Margin",
+    f"{profit_margin:.2f}%"
+)
+
+st.divider()
+
+# -----------------------------------
+# CHART 1: MONTHLY SALES TREND
+# -----------------------------------
+
+st.subheader("1. Monthly Sales Trend")
+
+monthly_sales = (
+    filtered_df.assign(
+        month=filtered_df["date"].dt.to_period("M").astype(str)
+    )
+    .groupby("month", as_index=False)["sales"]
+    .sum()
+)
+
+fig1 = px.line(
+    monthly_sales,
+    x="month",
+    y="sales",
+    markers=True,
+    title="Monthly Sales Performance",
+    labels={
+        "month": "Month",
+        "sales": "Total Sales (₹)"
+    }
+)
+
+st.plotly_chart(fig1, use_container_width=True)
+
+# -----------------------------------
+# CHART 2: CATEGORY-WISE SALES
+# -----------------------------------
+
+st.subheader("2. Category-Wise Sales")
+
+category_sales = (
+    filtered_df.groupby("category", as_index=False)["sales"]
+    .sum()
+    .sort_values("sales", ascending=False)
+)
+
+fig2 = px.bar(
+    category_sales,
+    x="category",
+    y="sales",
+    text_auto=".2s",
+    title="Sales by Product Category",
+    labels={
+        "category": "Category",
+        "sales": "Total Sales (₹)"
+    }
+)
+
+st.plotly_chart(fig2, use_container_width=True)
+
+# -----------------------------------
+# CHART 3: REGION-WISE SALES
+# -----------------------------------
+
+st.subheader("3. Region-Wise Sales Comparison")
+
+region_sales = (
+    filtered_df.groupby("region", as_index=False)["sales"]
+    .sum()
+    .sort_values("sales", ascending=False)
+)
+
+fig3 = px.bar(
+    region_sales,
+    x="region",
+    y="sales",
+    text_auto=".2s",
+    title="Sales Performance by Region",
+    labels={
+        "region": "Region",
+        "sales": "Total Sales (₹)"
+    }
+)
+
+st.plotly_chart(fig3, use_container_width=True)
+
+# -----------------------------------
+# CHART 4: SALES AND PROFIT ANALYSIS
+# -----------------------------------
+
+st.subheader("4. Sales and Profit Analysis")
+
+fig4 = px.scatter(
+    filtered_df,
+    x="sales",
+    y="profit",
+    color="region",
+    hover_data=["category", "date"],
+    title="Relationship Between Sales and Profit",
+    labels={
+        "sales": "Sales (₹)",
+        "profit": "Profit (₹)"
+    }
+)
+
+st.plotly_chart(fig4, use_container_width=True)
+
+# -----------------------------------
+# DATA TABLE
+# -----------------------------------
+
+st.divider()
+
+st.subheader("📋 Sales Dataset")
+
+st.dataframe(
+    filtered_df,
+    use_container_width=True,
+    hide_index=True
+)
+
+# -----------------------------------
+# DOWNLOAD FILTERED DATA
+# -----------------------------------
+
+csv_data = filtered_df.to_csv(index=False).encode("utf-8")
+
+st.download_button(
+    label="⬇️ Download Filtered Data",
+    data=csv_data,
+    file_name="filtered_store_sales.csv",
+    mime="text/csv"
+)
+
+# -----------------------------------
+# FOOTER
+# -----------------------------------
+
+st.divider()
+
+st.caption(
+    "Store Sales India | Interactive Dashboard | "
+    "Developed using Python, Streamlit, Pandas and Plotly"
+)
